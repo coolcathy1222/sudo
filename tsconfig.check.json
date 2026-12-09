@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "skipLibCheck": true,
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "node",
+    "experimentalDecorators": true,
+    "noEmit": true,
+    "types": [
+      "@cocos/creator-types/engine"
+    ]
+  },
+  "include": [
+    "assets/scripts/**/*.ts"
+  ]
+}

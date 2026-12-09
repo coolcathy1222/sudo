@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cocos-sudo-d3dbe3a9": {
+      "type": "http",
+      "url": "http://192.168.11.186:23241/mcp/project/d3dbe3a9f4d91a41e6d1d2e2/"
+    }
+  }
+}

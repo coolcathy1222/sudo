@@ -1,0 +1,8 @@
+/library/
+/local/
+/temp/
+/build/
+/profiles/
+/native/engine/common/Classes/Generated/
+/node_modules/
+/design/
