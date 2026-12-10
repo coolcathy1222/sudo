@@ -3,20 +3,21 @@ import { Color, EventTouch, Graphics, ImageAsset, Label, Layers, Node, resources
 const frames = new Map<string, SpriteFrame>();
 
 export async function loadArt(): Promise<void> {
-  const keys = ['garden-bg', 'meadow', 'paw'];
+  const keys = ['garden-bg', 'paw'];
   const uiArt = [
     'badge', 'lives-other', 'portrait-0', 'portrait-1', 'portrait-2', 'portrait-3', 'portrait-5',
-    'album', 'board-cat', 'board-cat-blink', 'board-field', 'board-rim', 'checkin',
-    'contest', 'continue', 'find', 'gear', 'gift', 'heart',
-    'hero', 'hero-blink', 'hint', 'home-field', 'level-counter', 'levels',
-    'lives', 'mouse-counter', 'mouse-peek', 'peek', 'ranks', 'rules', 'skins',
+    'board-cat', 'board-cat-blink', 'board-field', 'board-rim', 'find', 'gear', 'heart',
+    'hint', 'level-counter', 'lives', 'mouse-counter', 'mouse-peek', 'rules',
     'tile-apricot', 'tile-apricot-wave', 'tile-blue', 'tile-check', 'tile-flower', 'tile-honey', 'tile-honey-dot', 'tile-leaf',
-    'tile-lilac', 'tile-lilac-lattice', 'tile-mint', 'tile-mint-seed', 'tile-rose', 'tile-stripe', 'timer', 'title-zh',
-    'undo', 'wallet',
+    'tile-lilac', 'tile-lilac-lattice', 'tile-mint', 'tile-mint-seed', 'tile-rose', 'tile-stripe', 'timer',
+    'undo',
   ];
   keys.push(...uiArt.map(name => 'ui/' + name));
   for (let i = 0; i < 6; i++) keys.push('cat-' + i, 'cat-' + i + '-blink');
   for (let i = 0; i < 5; i++) keys.push('mouse-' + i);
+  await loadPictures(keys);
+}
+export async function loadPictures(keys: string[]) {
   await Promise.all(keys.map(key => new Promise<void>((resolve, reject) => {
     resources.load('art/' + key, ImageAsset, (error, image) => {
       if (error) { reject(error); return; }
@@ -87,9 +88,13 @@ export function button(parent: Node, value: string, x: number, y: number, w: num
   onTap(n, action);
   return n;
 }
-export function picture(parent: Node, key: string, x: number, y: number, w: number, h: number, cover = false) {
+export function artFrame(key: string) {
   const frame = frames.get(key);
   if (!frame) throw new Error('缺少图片 ' + key);
+  return frame;
+}
+export function picture(parent: Node, key: string, x: number, y: number, w: number, h: number, cover = false) {
+  const frame = artFrame(key);
   const scale = (cover ? Math.max : Math.min)(w / frame.originalSize.width, h / frame.originalSize.height);
   const n = node(parent, key, x, y, frame.originalSize.width * scale, frame.originalSize.height * scale);
   const sprite = n.addComponent(Sprite);

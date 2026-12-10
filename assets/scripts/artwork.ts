@@ -4,18 +4,6 @@ import { label, node, picture } from './widgets';
 // Bounds are in pixels on the 941 × 1672 artboard, measured from its upper-left corner.
 const bounds = {
   'gear': [17, 15, 107, 103],
-  'wallet': [125, 24, 228, 79],
-  'title-zh': [207, 116, 525, 339],
-  'hero': [221, 449, 404, 368],
-  'peek': [609, 669, 179, 153],
-  'continue': [143, 840, 644, 204],
-  'levels': [45, 1069, 197, 187],
-  'album': [271, 1069, 187, 187],
-  'skins': [487, 1069, 183, 187],
-  'ranks': [697, 1069, 198, 187],
-  'checkin': [28, 1265, 286, 254],
-  'gift': [326, 1301, 275, 219],
-  'contest': [616, 1297, 295, 223],
   'lives-other': [98, 157, 298, 103],
   'lives': [98, 157, 298, 103],
   'level-counter': [400, 177, 197, 83],

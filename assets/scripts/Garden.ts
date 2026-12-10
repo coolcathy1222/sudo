@@ -1,5 +1,6 @@
+import { createHome, loadHomeArt } from './home';
 import { artPage, lettering, Piece, piece, tileSprite } from './artwork';
-import { _decorator, AudioClip, AudioSource, Color, Component, EventTouch, game, Game, Graphics, Label, Node, profiler, resources, Sprite, Tween, UITransform, sys, tween, Vec2, Vec3 } from 'cc';
+import { _decorator, AudioClip, AudioSource, Color, Component, EventTouch, game, Game, Graphics, Label, Node, profiler, ResolutionPolicy, resources, Sprite, Tween, UITransform, sys, tween, Vec2, Vec3, view } from 'cc';
 import { levels } from './core/levels';
 import { buy, buyCat, cats, checkedIn, checkIn, claimOnline, contestIndex, contestReward, equip, fresh, Mode, onlineReady, onlineReward, onlineWait, Outcome, prices, Progress, reveal, Round, start, strokeMark, Tool, undo, useTool } from './core/garden';
 import { getLocale, isLocale, locales, setLocale, t } from './core/i18n';
@@ -35,6 +36,9 @@ export class Garden extends Component {
   private gridPitchX = 0;
   private gridSpanX = 0;
   private fraction = 0;
+  private animateHome?: (dt: number) => void;
+  private priorPolicy?: ResolutionPolicy;
+  private homeResized = false;
   private liveCat?: Node;
   private liveCatKey = '';
   private blink = 0;
@@ -51,7 +55,7 @@ export class Garden extends Component {
     this.root = node(this.node, 'Garden UI', 0, 0, 480, 800);
     const loading = label(this.root, t('loading'), 0, 0);
     try {
-      await loadArt();
+      await Promise.all([loadArt(), loadHomeArt()]);
     } catch {
       if (this.isValid) loading.string = t('loadFailed');
       return;
@@ -60,10 +64,14 @@ export class Garden extends Component {
     resources.loadDir('audio', AudioClip, (error, clips) => {
       if (!error && this.isValid) for (const clip of clips) this.clips.set(clip.name, clip);
     });
+    view.on('design-resolution-changed', this.onResize, this);
     this.ready = true;
     this.draw();
   }
+  private onResize() { this.homeResized = this.screen === 'home'; }
   onDestroy() {
+    view.off('design-resolution-changed', this.onResize, this);
+    this.restoreResolution();
     game.off(Game.EVENT_HIDE, this.hide, this);
     game.off(Game.EVENT_SHOW, this.show, this);
   }
@@ -90,6 +98,10 @@ export class Garden extends Component {
   }
   update(dt: number) {
     if (!this.ready || this.backgrounded) return;
+    if (this.animateHome) {
+      if (this.homeResized) this.draw();
+      this.animateHome?.(dt);
+    }
     if (this.liveCat) {
       this.blink = (this.blink + dt) % 4.4;
       swapPicture(this.liveCat, this.liveCatKey + (this.blink > 4.23 ? '-blink' : ''));
@@ -123,6 +135,15 @@ export class Garden extends Component {
   }
   private draw() {
     setLocale(this.p.settings.locale);
+    this.animateHome = undefined;
+    if (this.screen === 'home') {
+      if (!this.priorPolicy) {
+        this.priorPolicy = view.getResolutionPolicy();
+        const size = view.getDesignResolutionSize();
+        view.setDesignResolutionSize(size.width, size.height, ResolutionPolicy.FIXED_HEIGHT);
+      }
+    } else this.restoreResolution();
+    this.homeResized = false;
     clear(this.root);
     this.liveCat = undefined;
     this.tiles = [];
@@ -159,19 +180,19 @@ export class Garden extends Component {
     label(plus, '+', 0, 0, 20, 28);
     onTap(plus, () => this.navigate('shop'));
   }
-  private illustratedCat(page: Node, pose: 'hero' | 'board-cat') {
-    if (this.p.cat === 4 && pose === 'hero') {
-      // The home slot used the five-legged hero. The level explorer is the cat that belongs there.
-      this.liveCatKey = 'ui/board-cat';
-      this.liveCat = picture(page, 'ui/board-cat', -47.5, 203, 404, 368);
-    } else if (this.p.cat === 4) {
+  private restoreResolution() {
+    if (!this.priorPolicy) return;
+    const size = view.getDesignResolutionSize();
+    view.setDesignResolutionSize(size.width, size.height, this.priorPolicy);
+    this.priorPolicy = undefined;
+  }
+  private illustratedCat(page: Node) {
+    if (this.p.cat === 4) {
       this.liveCatKey = 'ui/board-cat';
       this.liveCat = piece(page, 'board-cat');
     } else {
-      const home = pose === 'hero';
       this.liveCatKey = 'cat-' + this.p.cat;
-      this.liveCat = picture(page, this.liveCatKey, home ? -47 : -328,
-        home ? 202 : -468, home ? 404 : 240, home ? 368 : 235);
+      this.liveCat = picture(page, this.liveCatKey, -328, -468, 240, 235);
     }
     tween(this.liveCat).repeatForever(tween<Node>()
       .to(1.25, { scale: new Vec3(1.008, 0.992, 1) }, { easing: 'sineInOut' })
@@ -180,42 +201,18 @@ export class Garden extends Component {
 
   private home() {
     const p = this.p;
-    const page = artPage(this.root, 'home-field');
-    onTap(piece(page, 'gear'), () => this.openSettings());
-    const wallet = piece(page, 'wallet');
-    const coins = lettering(wallet, String(p.coins), 4, 0, 38, 112, '#FFFFFF');
-    coins.enableOutline = false;
-    const plus = node(wallet, 'Shop', 78, 0, 73, 79);
-    onTap(plus, () => this.navigate('shop'));
-
-    if (getLocale() === 'zh-CN') piece(page, 'title-zh');
-    else lettering(page, t('home.title'), 0, 537, 98, 730);
-    this.illustratedCat(page, 'hero');
-    piece(page, 'peek');
-
     const active = p.session ?? p.held;
     const index = active?.i ?? Math.min(p.level, levels.length - 1);
-    const sign = piece(page, 'continue');
-    lettering(sign, t('home.level', { n: index + 1 }), 0, 31, 73, 480);
-    lettering(sign, t(active || p.level > 0 ? 'home.continue' : 'home.begin'), 0, -38, 43, 330, '#BD5917');
-    onTap(sign, () => this.play(index, false, active?.mode ?? 'campaign'));
-
-    const menus: [Piece, string, Screen, number, number][] = [
-      ['levels', 'home.play', 'levels', -48, 35], ['album', 'home.album', 'album', -48, 35],
-      ['skins', 'home.skins', 'skins', -48, 35], ['ranks', 'home.ranks', 'records', -48, 35],
-      ['checkin', 'home.checkin', 'daily', -78, 38], ['gift', 'home.online', 'online', -59, 37],
-      ['contest', 'home.contest', 'contest', -62, 37],
-    ];
-    for (const [key, caption, destination, y, font] of menus) {
-      const target = piece(page, key);
-      const w = target.getComponent(UITransform)!.width;
-      lettering(target, t(caption), key === 'gift' ? 24 : 0, y, font, w - (key === 'gift' ? 69 : 18));
-      onTap(target, () => {
-        if (destination === 'levels') this.page = Math.floor(index / 16);
-        if (destination === 'album') this.focusCat = null;
-        this.navigate(destination);
-      });
-    }
+    this.animateHome = createHome(this.root, {
+      coins: p.coins, level: index + 1, resume: !!active || p.level > 0, cat: p.cat,
+    }, {
+      settings: () => this.openSettings(),
+      shop: () => this.navigate('shop'),
+      play: () => this.play(index, false, active?.mode ?? 'campaign'),
+      album: () => { this.focusCat = null; this.navigate('album'); },
+      records: () => this.navigate('records'),
+      daily: () => this.navigate('daily'),
+    });
   }
 
   private board() {
@@ -260,7 +257,7 @@ export class Garden extends Component {
       this.paint(i);
     });
 
-    this.illustratedCat(page, 'board-cat');
+    this.illustratedCat(page);
     const tools: [Piece, string, () => void][] = [
       ['undo', 'board.undo', () => {
         this.flush(); undo(r); this.tiles.forEach((_, i) => this.paint(i)); this.save();

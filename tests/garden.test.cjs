@@ -176,8 +176,29 @@ test('the launch scene binds its UI camera and the Garden component from this pr
   }
   const canvasNode = scene[canvas.node.__id__];
   assert.ok(canvasNode._components.some(ref => scene[ref.__id__].__type__ === id));
-  for (const name of ['garden-bg','meadow','paw',...Array.from({length:6},(_,i)=>['cat-'+i,'cat-'+i+'-blink']).flat(),
+  for (const name of ['garden-bg','paw',...Array.from({length:6},(_,i)=>['cat-'+i,'cat-'+i+'-blink']).flat(),
     ...Array.from({length:5},(_,i)=>'mouse-'+i)]) {
     assert.ok(fs.statSync('assets/resources/art/'+name+'.png').size > 0);
   }
+});
+
+test('both home layouts ship their artwork, localized labels and six hit areas', () => {
+  const dir = 'assets/resources/art/home';
+  const art = JSON.parse(fs.readFileSync(path.join(dir, 'layout.json'), 'utf8'));
+  const files = new Set(fs.readdirSync(dir).filter(name => /\.(jpg|png)$/.test(name))
+    .map(name => path.parse(name).name));
+  const expected = ['album', 'daily', 'play', 'records', 'settings', 'shop'];
+  for (const board of [art.phone, art.pad]) {
+    assert.deepEqual(board.hits.map(hit => hit.action).sort(), expected);
+    for (const layer of board.layers) {
+      if (layer.image && layer.image !== 'mouse') assert.ok(files.has(layer.image), layer.image);
+    }
+    for (const language of ['zh', 'en']) {
+      const labels = board.layers.filter(layer => layer.label && (!layer.language || layer.language === language));
+      assert.deepEqual(labels.map(layer => layer.label).sort(), ['album', 'check-in', 'coins', 'continue', 'level', 'ranking']);
+      assert.ok(board.layers.some(layer => layer.language === language && layer.image === 'logo-up-' + language));
+    }
+  }
+  assert.ok(files.has('cat-blink-printed'));
+  assert.ok(files.has(art.mouseAtlas.image));
 });
