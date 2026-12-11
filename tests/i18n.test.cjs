@@ -21,6 +21,6 @@ test('both locales cover the same keys and unknown keys stay visible', () => {
   assert.equal(setLocale('en-US'), 'en-US');
   assert.equal(getLocale(), 'en-US');
   assert.equal(t('home.level', { n: 169 }), 'Level 169');
-  assert.equal(t('board.rule.color'), 'One color\none mouse');
+  assert.equal(t('board.rule.color'), 'One mouse\nper colour');
   assert.equal(setLocale('nope'), 'zh-CN');
 });

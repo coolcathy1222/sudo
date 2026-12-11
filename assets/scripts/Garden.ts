@@ -1,6 +1,6 @@
 import { createHome, loadHomeArt } from './home';
-import { artPage, lettering, Piece, piece, tileSprite } from './artwork';
-import { _decorator, AudioClip, AudioSource, Color, Component, EventTouch, game, Game, Graphics, Label, Node, profiler, ResolutionPolicy, resources, Sprite, Tween, UITransform, sys, tween, Vec2, Vec3, view } from 'cc';
+import { createBoard, loadBoardArt } from './board';
+import { _decorator, AudioClip, AudioSource, Component, EventTouch, game, Game, Node, profiler, ResolutionPolicy, resources, sys, tween, Vec2, Vec3, view } from 'cc';
 import { levels } from './core/levels';
 import { buy, buyCat, cats, checkedIn, checkIn, claimOnline, contestIndex, contestReward, equip, fresh, Mode, onlineReady, onlineReward, onlineWait, Outcome, prices, Progress, reveal, Round, start, strokeMark, Tool, undo, useTool } from './core/garden';
 import { getLocale, isLocale, locales, setLocale, t } from './core/i18n';
@@ -20,28 +20,20 @@ export class Garden extends Component {
   private backgrounded = false;
   private returning: Screen = 'home';
   private page = 0;
-  private tiles: Node[] = [];
-  private tileSize = 0;
-  private hearts: Sprite[] = [];
-  private count?: Label;
-  private clock?: Label;
-  private findBadge?: Label;
+  private boardView?: ReturnType<typeof createBoard>;
+  private boardReady = false;
+  private boardLoading = false;
+  private shopBack: Screen = 'home';
+  private finishing?: { round: Round; coins: number; remaining: number };
   private pending: { cell: number; at: number } | null = null;
   private stroke: { on: boolean; origin: number; moved: boolean; changed: boolean; last: number } | null = null;
-  private eyes = new Map<number, { pupils: Node[]; lids: Node[]; homes: Vec3[]; rest: Vec3 }>();
-  private look = -1;
   private focusCat: number | null = null;
-  private readonly gridSpan = 664;
-  private readonly gridTop = 334;
-  private gridPitchX = 0;
-  private gridSpanX = 0;
   private fraction = 0;
   private animateHome?: (dt: number) => void;
   private priorPolicy?: ResolutionPolicy;
-  private homeResized = false;
-  private liveCat?: Node;
-  private liveCatKey = '';
-  private blink = 0;
+  private resized = false;
+  private albumCats: { portrait: Node; key: string; phase: number; closed: boolean }[] = [];
+  private albumTime = 0;
   private lastResult = { level: 0, win: false, coins: 0, seconds: 0, contest: false };
   private audio!: AudioSource;
   private clips = new Map<string, AudioClip>();
@@ -68,7 +60,7 @@ export class Garden extends Component {
     this.ready = true;
     this.draw();
   }
-  private onResize() { this.homeResized = this.screen === 'home'; }
+  private onResize() { this.resized = this.screen === 'home' || this.screen === 'board'; }
   onDestroy() {
     view.off('design-resolution-changed', this.onResize, this);
     this.restoreResolution();
@@ -98,16 +90,33 @@ export class Garden extends Component {
   }
   update(dt: number) {
     if (!this.ready || this.backgrounded) return;
-    if (this.animateHome) {
-      if (this.homeResized) this.draw();
-      this.animateHome?.(dt);
+    if (this.resized && !this.finishing) {
+      this.flush();
+      this.draw();
     }
-    if (this.liveCat) {
-      this.blink = (this.blink + dt) % 4.4;
-      swapPicture(this.liveCat, this.liveCatKey + (this.blink > 4.23 ? '-blink' : ''));
+    this.animateHome?.(dt);
+    this.boardView?.animate(dt);
+    if (this.finishing) {
+      this.finishing.remaining -= dt;
+      if (this.finishing.remaining <= 0) {
+        const { round, coins } = this.finishing;
+        this.finishing = undefined;
+        this.end(round, true, coins);
+      }
+      return;
+    }
+    if (this.screen === 'album') {
+      this.albumTime = (this.albumTime + dt) % 4.4;
+      for (const cat of this.albumCats) {
+        const closed = (this.albumTime + cat.phase) % 4.4 >= 4.23;
+        if (cat.closed !== closed) {
+          swapPicture(cat.portrait, cat.key + (closed ? '-blink' : ''));
+          cat.closed = closed;
+        }
+      }
     }
     const r = this.p.session;
-    if (this.screen !== 'board' || !r) return;
+    if (!this.boardView || !r) return;
     if (this.pending && Date.now() - this.pending.at >= 280) this.commitTap();
     this.fraction += dt;
     if (this.fraction < 1) return;
@@ -120,7 +129,9 @@ export class Garden extends Component {
   }
   private limit() { return 120; }
   private navigate(s: Screen) {
+    if (this.finishing) return;
     this.flush();
+    if (s === 'shop' && this.screen !== 'shop') this.shopBack = this.screen === 'board' ? 'board' : 'home';
     if (s !== 'album') this.focusCat = null;
     this.screen = s;
     this.save();
@@ -136,21 +147,18 @@ export class Garden extends Component {
   private draw() {
     setLocale(this.p.settings.locale);
     this.animateHome = undefined;
-    if (this.screen === 'home') {
+    if (this.screen === 'home' || this.screen === 'board') {
       if (!this.priorPolicy) {
         this.priorPolicy = view.getResolutionPolicy();
         const size = view.getDesignResolutionSize();
         view.setDesignResolutionSize(size.width, size.height, ResolutionPolicy.FIXED_HEIGHT);
       }
     } else this.restoreResolution();
-    this.homeResized = false;
+    this.resized = false;
     clear(this.root);
-    this.liveCat = undefined;
-    this.tiles = [];
-    this.eyes.clear();
-    this.look = -1;
-    this.hearts = [];
-    this.clock = this.count = this.findBadge = undefined;
+    this.boardView = undefined;
+    this.albumCats = [];
+    this.albumTime = 0;
     if (this.screen !== 'board' && this.screen !== 'home') picture(this.root, 'garden-bg', 0, 0, 480, 800, true);
     switch (this.screen) {
       case 'home': return this.home();
@@ -186,19 +194,6 @@ export class Garden extends Component {
     view.setDesignResolutionSize(size.width, size.height, this.priorPolicy);
     this.priorPolicy = undefined;
   }
-  private illustratedCat(page: Node) {
-    if (this.p.cat === 4) {
-      this.liveCatKey = 'ui/board-cat';
-      this.liveCat = piece(page, 'board-cat');
-    } else {
-      this.liveCatKey = 'cat-' + this.p.cat;
-      this.liveCat = picture(page, this.liveCatKey, -328, -468, 240, 235);
-    }
-    tween(this.liveCat).repeatForever(tween<Node>()
-      .to(1.25, { scale: new Vec3(1.008, 0.992, 1) }, { easing: 'sineInOut' })
-      .to(1.25, { scale: Vec3.ONE }, { easing: 'sineInOut' })).start();
-  }
-
   private home() {
     const p = this.p;
     const active = p.session ?? p.held;
@@ -216,107 +211,47 @@ export class Garden extends Component {
   }
 
   private board() {
+    if (!this.boardReady) {
+      const loading = label(this.root, t('loading'), 0, 0);
+      if (this.boardLoading) return;
+      this.boardLoading = true;
+      loadBoardArt().then(() => {
+        this.boardLoading = false;
+        this.boardReady = true;
+        if (this.isValid && this.screen === 'board') this.draw();
+      }, () => {
+        this.boardLoading = false;
+        if (!this.isValid || this.screen !== 'board') return;
+        if (loading.isValid) loading.string = t('loadFailed');
+        button(this.root, t('back'), 0, -80, 160, 50, () => this.navigate('home'));
+      });
+      return;
+    }
     const r = this.p.session!;
-    const level = levels[r.i];
-    const page = artPage(this.root, 'board-field');
-    onTap(piece(page, 'gear'), () => this.openSettings());
-    const lives = piece(page, this.p.cat === 4 ? 'lives' : 'lives-other');
-    if (this.p.cat !== 4) {
-      picture(lives, 'ui/portrait-' + this.p.cat, -93, 0, 125, 106);
-    }
-    for (let i = 0; i < 3; i++) {
-      const heart = picture(lives, 'ui/heart', 4 + i * 46, -6, 45, 40);
-      this.hearts.push(heart.getComponent(Sprite)!);
-    }
-    lettering(piece(page, 'level-counter'), t('home.level', { n: r.i + 1 }), 0, 0, 35, 140);
-    this.count = lettering(piece(page, 'mouse-counter'), '', 41, 0, 48, 122);
-    const rules = piece(page, 'rules');
-    for (const [name, x] of [['color', -228], ['line', 52], ['touch', 335]] as const) {
-      lettering(rules, t('board.rule.' + name), x, 2, 30, 160, '#693B19', true);
-    }
-
-    const frame = piece(page, 'board-rim');
-    // The page is scaled a little wider than it is tall, so equal local sizes still look rectangular.
-    // Keep the vertical span and size each cell so it is square on screen.
-    const sx = Math.abs(page.scale.x) || 1;
-    const sy = Math.abs(page.scale.y) || 1;
-    const pitchY = this.gridSpan / level.size;
-    const pitchX = pitchY * sy / sx;
-    const sideY = pitchY - 4;
-    const sideX = sideY * sy / sx;
-    this.tileSize = sideY;
-    this.gridPitchX = pitchX;
-    this.gridSpanX = pitchX * level.size;
-    level.regions.forEach((region, i) => {
-      const col = i % level.size, row = Math.floor(i / level.size);
-      const x = -this.gridSpanX / 2 + (col + 0.5) * pitchX;
-      const y = this.gridTop - (row + 0.5) * pitchY;
-      const tile = tileSprite(frame, x, y, sideX, sideY, region, this.p.settings.pattern);
-      this.tiles.push(tile);
-      this.bindTile(tile, i);
-      this.paint(i);
+    const board = createBoard(this.root, this.p, r, {
+      settings: () => { if (!this.finishing) this.openSettings(); },
+      shop: () => this.navigate('shop'),
+      undo: () => {
+        if (this.finishing) return;
+        this.flush();
+        const previous = r.marks;
+        undo(r);
+        for (const cell of new Set([...previous, ...r.marks])) {
+          if (previous.includes(cell) !== r.marks.includes(cell)) board.paint(cell);
+        }
+        this.save();
+      },
+      find: () => this.tool('find'),
+      hint: () => this.tool('hint'),
     });
-
-    this.illustratedCat(page);
-    const tools: [Piece, string, () => void][] = [
-      ['undo', 'board.undo', () => {
-        this.flush(); undo(r); this.tiles.forEach((_, i) => this.paint(i)); this.save();
-      }],
-      ['find', 'board.find', () => this.tool('find')],
-      ['hint', 'board.hint', () => this.tool('hint')],
-    ];
-    for (const [key, caption, action] of tools) {
-      const control = piece(page, key);
-      lettering(control, t(caption), 0, -35, 34, 132);
-      onTap(control, action);
-    }
-    this.findBadge = this.toolBadge(page, 133, '', () => this.tool('find'));
-    this.toolBadge(page, 339, '+', () => this.navigate('shop'));
-    this.clock = lettering(piece(page, 'timer'), '', 48, 2, 36, 268);
+    this.boardView = board;
+    board.tiles.forEach((tile, i) => this.bindTile(tile, i));
     this.updateHud();
   }
 
-  private toolBadge(page: Node, x: number, value: string, tap: () => void) {
-    const badge = picture(page, 'ui/badge', x, -422, 62, 62);
-    const caption = lettering(badge, value, 0, 0, 32, 55, '#FFFFFF');
-    caption.enableOutline = false;
-    onTap(badge, tap);
-    return caption;
-  }
-
   private updateHud() {
-    const r = this.p.session;
-    if (!r || !this.count || !this.clock) return;
-    this.hearts.forEach((heart, i) => { heart.grayscale = i >= r.life; });
-    this.count.string = t('board.count', { found: r.found.length, total: levels[r.i].size });
-    if (this.findBadge) this.findBadge.string = String(this.p.tools.find);
-    const left = Math.max(0, this.limit() - r.elapsed);
-    this.clock.string = t('board.time', { n: clock(left) });
-  }
-  private paint(i: number, pop = false) {
-    const r = this.p.session!;
-    const tile = this.tiles[i], size = this.tileSize;
-    this.eyes.delete(i);
-    clear(tile);
-    if (r.found.includes(i)) {
-      const tileH = tile.getComponent(UITransform)!.height;
-      const mouse = picture(tile, 'ui/mouse-peek', 0, 0, size * 0.96, size * 1.2);
-      const height = mouse.getComponent(UITransform)!.height;
-      const rest = new Vec3(0, -tileH / 2 + height / 2, 0);
-      mouse.setPosition(rest);
-      if (pop) {
-        mouse.setScale(0.45, 0.45, 1);
-        mouse.setPosition(rest.x, rest.y - size * 0.12, 0);
-        tween(mouse).to(0.24, { scale: Vec3.ONE, position: rest }, { easing: 'backOut' }).start();
-      }
-      const eyes = this.mouseEyes(mouse);
-      eyes.rest = mouse.position.clone();
-      this.eyes.set(i, eyes);
-      if (this.look >= 0) this.aim(i, this.look);
-    } else if (r.wrong.includes(i)) {
-      picture(tile, 'paw', 0, 0, size * 0.62, size * 0.62);
-      label(tile, '×', 8, -8, size * 0.42, size, '#E15B6A');
-    } else if (r.marks.includes(i)) picture(tile, 'paw', 0, -2, size * 0.55, size * 0.55);
+    const round = this.p.session;
+    if (round) this.boardView?.updateHud(Math.max(0, this.limit() - round.elapsed));
   }
   private flush() {
     if (this.pending) this.commitTap();
@@ -329,68 +264,8 @@ export class Garden extends Component {
     if (!pending || !round || this.screen !== 'board') return;
     if (round.found.includes(pending.cell) || round.wrong.includes(pending.cell)) return;
     if (strokeMark(round, pending.cell, !round.marks.includes(pending.cell), true)) {
-      this.paint(pending.cell);
+      this.boardView!.paint(pending.cell);
       this.save();
-    }
-  }
-  private oval(parent: Node, x: number, y: number, w: number, h: number, color: string) {
-    const spot = node(parent, 'eye', x, y, w, h);
-    const g = spot.addComponent(Graphics);
-    g.fillColor = new Color(color);
-    g.ellipse(0, 0, w / 2, h / 2);
-    g.fill();
-    return spot;
-  }
-  private mouseEyes(mouse: Node) {
-    const size = mouse.getComponent(UITransform)!;
-    const w = size.width, h = size.height;
-    const local = (ix: number, iy: number) => new Vec3((ix - 256) / 512 * w, (185.5 - iy) / 371 * h, 0);
-    const homes = [local(195, 311), local(308, 312)];
-    const pupils: Node[] = [];
-    const lids: Node[] = [];
-    for (const home of homes) {
-      const pw = 26 / 512 * w, ph = 42 / 371 * h;
-      this.oval(mouse, home.x, home.y, pw * 1.85, ph * 1.35, '#F6D7B8');
-      pupils.push(this.oval(mouse, home.x, home.y, pw * 0.62, ph * 0.72, '#3A2410'));
-      const lid = this.oval(mouse, home.x, home.y, pw * 1.95, ph * 1.4, '#F4C9A6');
-      lid.setScale(1, 0.02, 1);
-      lids.push(lid);
-    }
-    return { pupils, lids, homes, rest: new Vec3() };
-  }
-  private gaze(cell: number) {
-    this.look = cell;
-    for (const found of this.eyes.keys()) this.aim(found, cell);
-  }
-  private aim(found: number, cell: number) {
-    const eyes = this.eyes.get(found);
-    const round = this.p.session;
-    if (!eyes || !round) return;
-    const n = levels[round.i].size;
-    const dx = (cell % n) - (found % n);
-    const dy = Math.floor(cell / n) - Math.floor(found / n);
-    const len = Math.hypot(dx, dy) || 1;
-    const mouseNode = eyes.pupils[0]?.parent;
-    const mouse = mouseNode?.getComponent(UITransform);
-    const reachX = mouse ? 14 / 512 * mouse.width : 3;
-    const reachY = mouse ? 12 / 371 * mouse.height : 3;
-    eyes.pupils.forEach((pupil, i) => {
-      const home = eyes.homes[i];
-      pupil.setPosition(home.x + dx / len * reachX, home.y - dy / len * reachY, 0);
-    });
-    if (mouseNode) {
-      mouseNode.angle = -dx / len * 18;
-      mouseNode.setPosition(eyes.rest.x + dx / len * 8, eyes.rest.y - dy / len * 6, 0);
-    }
-  }
-  private blinkMice(except: number) {
-    for (const [cell, eyes] of this.eyes) {
-      if (cell === except) continue;
-      for (const lid of eyes.lids) {
-        Tween.stopAllByTarget(lid);
-        lid.setScale(1, 0.08, 1);
-        tween(lid).to(0.07, { scale: new Vec3(1, 1, 1) }).delay(0.05).to(0.09, { scale: new Vec3(1, 0.02, 1) }).start();
-      }
     }
   }
   private bindTile(tile: Node, cell: number) {
@@ -400,37 +275,25 @@ export class Garden extends Component {
     tile.on(Node.EventType.TOUCH_CANCEL, () => this.touchEnd(), this);
   }
   private touchStart(cell: number) {
-    this.gaze(cell);
+    this.boardView!.gaze(cell);
     if (this.pending && this.pending.cell !== cell) this.commitTap();
     const round = this.p.session;
     if (!round || round.found.includes(cell) || round.wrong.includes(cell)) { this.stroke = null; return; }
     this.stroke = { on: !round.marks.includes(cell), origin: cell, moved: false, changed: false, last: cell };
   }
-  private cellAt(event: EventTouch) {
-    const frame = this.tiles[0]?.parent?.getComponent(UITransform);
-    if (!frame) return -1;
-    const point = event.getUILocation();
-    const local = frame.convertToNodeSpaceAR(new Vec3(point.x, point.y, 0));
-    const n = Math.round(Math.sqrt(this.tiles.length));
-    const pitchY = this.gridSpan / n;
-    const col = Math.floor((local.x + this.gridSpanX / 2) / this.gridPitchX);
-    const row = Math.floor((this.gridTop - local.y) / pitchY);
-    if (col < 0 || row < 0 || col >= n || row >= n) return -1;
-    return row * n + col;
-  }
   private touchMove(event: EventTouch) {
     const stroke = this.stroke;
     if (!stroke || !this.p.session) return;
-    const here = this.cellAt(event);
+    const here = this.boardView!.cellAt(event);
     const dragged = Vec2.distance(event.getUIStartLocation(), event.getUILocation()) > 18;
     if (!stroke.moved && !dragged && (here < 0 || here === stroke.origin)) return;
     stroke.moved = true;
-    if (here >= 0) this.gaze(here);
+    if (here >= 0) this.boardView!.gaze(here);
     this.fillStroke(stroke.last, here < 0 ? stroke.last : here);
     if (here >= 0) stroke.last = here;
   }
   private fillStroke(from: number, to: number) {
-    const n = Math.round(Math.sqrt(this.tiles.length));
+    const n = levels[this.p.session!.i].size;
     const c0 = from % n, r0 = Math.floor(from / n);
     const c1 = to % n, r1 = Math.floor(to / n);
     const steps = Math.max(Math.abs(c1 - c0), Math.abs(r1 - r0), 1);
@@ -447,7 +310,7 @@ export class Garden extends Component {
     const changed = strokeMark(round, cell, stroke.on, !stroke.changed);
     if (!changed) return;
     stroke.changed = true;
-    this.paint(cell);
+    this.boardView!.paint(cell);
   }
   private touchEnd() {
     const stroke = this.stroke;
@@ -467,6 +330,7 @@ export class Garden extends Component {
     } else this.pending = { cell: stroke.origin, at: now };
   }
   private tool(tool: Tool) {
+    if (!this.p.session) return;
     this.flush();
     const r = this.p.session!;
     if (this.p.tools[tool] <= 0) { this.navigate('shop'); return; }
@@ -476,10 +340,17 @@ export class Garden extends Component {
     this.afterReveal(r, result.cell, result.outcome, coins);
   }
   private afterReveal(r: Round, cell: number, outcome: Outcome, before: number) {
-    if (outcome === 'won' || outcome === 'lost') { this.end(r, outcome === 'won', this.p.coins - before); return; }
+    if (outcome === 'lost') { this.end(r, false, 0); return; }
+    if (outcome === 'won') {
+      // The model already committed the reward. Show the last capture before leaving the board.
+      this.finishing = { round: r, coins: this.p.coins - before, remaining: 1 };
+      this.boardView!.paint(cell, true);
+      this.boardView!.updateHud(Math.max(0, this.limit() - r.elapsed));
+      this.save();
+      return;
+    }
     if (outcome !== 'ignored') this.sound(outcome === 'found' ? 'found' : 'miss');
-    this.paint(cell, outcome === 'found');
-    if (outcome === 'found') this.blinkMice(cell);
+    this.boardView!.paint(cell, outcome === 'found');
     this.updateHud();
     this.save();
   }
@@ -521,13 +392,18 @@ export class Garden extends Component {
     if (this.page > 0) button(card, t('map.prev'), -100, -230, 140, 46, () => { this.page--; this.draw(); });
     if ((this.page + 1) * 16 < levels.length) button(card, t('map.next'), 100, -230, 140, 46, () => { this.page++; this.draw(); });
   }
+  private albumPortrait(card: Node, index: number, y: number, size: number, phase: number) {
+    const key = 'album/cat-' + index;
+    const portrait = picture(card, key, 0, y, size, size);
+    this.albumCats.push({ portrait, key, phase, closed: false });
+  }
   private album() {
     if (this.focusCat != null) { this.catDetail(this.focusCat); return; }
     this.header(t('album.title'));
     label(this.root, t('album.team', { owned: this.p.unlocked.length, total: cats.length, coins: this.p.coins }), 0, 268, 18, 420);
     cats.forEach((_, i) => {
       const card = panel(this.root, (i % 3 - 1) * 150, 130 - Math.floor(i / 3) * 230, 142, 210);
-      picture(card, 'cat-' + i, 0, 42, 108, 108);
+      this.albumPortrait(card, i, 42, 108, i * 0.62);
       label(card, t('cat.' + i), 0, -28, 15, 128);
       const owned = this.p.unlocked.includes(i);
       const caption = this.p.cat === i ? t('skins.using') : owned ? t('album.owned') : t('shop.price', { n: prices[i] });
@@ -539,7 +415,7 @@ export class Garden extends Component {
     button(this.root, t('back'), -186, 352, 84, 44, () => { this.focusCat = null; this.draw(); });
     label(panel(this.root, 8, 352, 196, 48), t('cat.' + i), 0, 0, 22, 180);
     const card = panel(this.root, 0, -16, 420, 560);
-    picture(card, 'cat-' + i, 0, 150, 200, 200);
+    this.albumPortrait(card, i, 150, 200, 2);
     label(card, t('album.bio.' + i), 0, -10, 18, 360, '#6B4226', true);
     const owned = this.p.unlocked.includes(i);
     if (!owned) button(card, t('album.buy', { n: prices[i] }), 0, -150, 260, 52, () => {
@@ -568,7 +444,7 @@ export class Garden extends Component {
     });
   }
   private shop() {
-    this.header(t('shop.title'));
+    this.header(t('shop.title'), this.shopBack);
     const card = panel(this.root, 0, 10, 420, 420);
     ([['find', 30], ['hint', 15]] as [Tool, number][]).forEach(([tool, price], i) => {
       const y = 110 - i * 130;

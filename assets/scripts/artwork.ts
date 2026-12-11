@@ -1,60 +1,48 @@
-import { Node, UITransform, view } from 'cc';
-import { label, node, picture } from './widgets';
+import { Node, sys, UITransform, view } from 'cc';
+import { node, picture } from './widgets';
 
-// Bounds are in pixels on the 941 × 1672 artboard, measured from its upper-left corner.
-const bounds = {
-  'gear': [17, 15, 107, 103],
-  'lives-other': [98, 157, 298, 103],
-  'lives': [98, 157, 298, 103],
-  'level-counter': [400, 177, 197, 83],
-  'mouse-counter': [601, 169, 241, 92],
-  'rules': [23, 275, 897, 146],
-  'board-rim': [83, 475, 776, 702],
-  'board-cat': [22, 1184, 240, 235],
-  'undo': [277, 1241, 162, 164],
-  'find': [473, 1240, 163, 165],
-  'hint': [680, 1240, 164, 165],
-  'timer': [261, 1429, 388, 98],
-} as const;
-export type Piece = keyof typeof bounds;
+interface Size { width: number; height: number }
+export interface Sway { anchor: [number, number]; period: number; delay: number; amplitude: number }
 
-export function artPage(parent: Node, background: string) {
+// Both illustrated pages use uniform UI scale, with full-bleed scenery outside the safe area.
+export function portraitStage<T extends Size>(parent: Node, name: string, art: { phone: T; pad: T },
+  field: (board: T) => string) {
   const { width, height } = view.getVisibleSize();
-  const page = node(parent, 'Illustration', 0, 0, 941, 1672);
-  const fit = Math.min(width / 941, height / 1672);
-  // Allow a small aspect adjustment for phones. Wider windows retain a portrait play area.
-  const sx = Math.min(width / 941, fit * 1.08);
-  const sy = Math.min(height / 1672, fit * 1.08);
-  page.setScale(sx, sy, 1);
-  const field = 'ui/' + background;
-  picture(page, field, 0, 0, 941, 1672);
-  // Reflect the outermost landscape in spare margins. The artwork meets at its own edge.
-  for (let i = 1; (i - 0.5) * 941 < width / (2 * sx) - 0.5; i++) {
-    for (const direction of [-1, 1])
-      picture(page, field, direction * i * 941, 0, 941, 1672).setScale(i % 2 ? -1 : 1, 1, 1);
+  const safe = sys.getSafeAreaRect(false);
+  const board = width / height < 0.65 ? art.phone : art.pad;
+  const stageWidth = Math.min(width, height * 0.8);
+  const stageLeft = (width - stageWidth) / 2;
+  const usableLeft = Math.max(stageLeft, safe.x);
+  const usableRight = Math.min(stageLeft + stageWidth, safe.x + safe.width);
+  const scale = Math.min((usableRight - usableLeft) / board.width, safe.height / board.height);
+  const page = node(parent, name, 0, 0, board.width, board.height);
+  page.setScale(scale, scale, 1);
+  const w = stageWidth / scale, h = height / scale;
+  const edgeCount = Math.ceil((width - stageWidth) / (2 * stageWidth));
+  for (let i = -edgeCount; i <= edgeCount; i++) {
+    const bg = picture(page, field(board), i * w, 0, w, h);
+    bg.getComponent(UITransform)!.setContentSize(w, h);
+    if (i % 2) bg.setScale(-1, 1, 1);
   }
-  for (let i = 1; (i - 0.5) * 1672 < height / (2 * sy) - 0.5; i++) {
-    for (const direction of [-1, 1])
-      picture(page, field, 0, direction * i * 1672, 941, 1672).setScale(1, i % 2 ? -1 : 1, 1);
-  }
-  return page;
+  return {
+    board, page, w, h, uiLeft: (usableLeft - width / 2) / scale, uiWidth: (usableRight - usableLeft) / scale,
+    uiTop: (safe.y + safe.height - height / 2) / scale, uiHeight: safe.height / scale,
+  };
 }
-export function piece(page: Node, key: Piece) {
-  const [left, top, width, height] = bounds[key];
-  return picture(page, 'ui/' + key, left + width/2 - 470.5, 836 - top - height/2, width, height);
+
+export function flowerMotion(flower: Node, sway: Sway) {
+  const [ax, ay] = sway.anchor;
+  const transform = flower.getComponent(UITransform)!;
+  transform.setAnchorPoint(ax, 1 - ay);
+  flower.setPosition(flower.position.x + (ax - 0.5) * transform.width, flower.position.y + (0.5 - ay) * transform.height);
+  return (clock: number) => {
+    const phase = ((clock + sway.delay) % sway.period) / (sway.period * 0.58);
+    flower.angle = phase >= 1 ? 0 : -sway.amplitude * 180 / Math.PI *
+      Math.pow(Math.sin(phase * Math.PI), 1.5) * Math.sin(3 * Math.PI * phase);
+  };
 }
-export function lettering(parent: Node, value: string, x: number, y: number, size: number,
-  width: number, color = '#693B19', wrap = false) {
-  const text = label(parent, value, x, y, size, width, color, wrap, true);
-  text.isBold = true;
-  text.outlineWidth = Math.max(1, size * 0.048);
-  return text;
-}
-export function tileSprite(frame: Node, x: number, y: number, w: number, h: number, region: number, patterned: boolean) {
-  const colors = ['rose','honey','leaf','blue','lilac','apricot','mint'];
-  const motifs = ['check','honey-dot','stripe','flower','lilac-lattice','apricot-wave','mint-seed'];
-  const name = patterned ? motifs[region] : colors[region];
-  const tile = picture(frame, 'ui/tile-' + name, x, y, w, h);
-  tile.getComponent(UITransform)!.setContentSize(w, h);
-  return tile;
+
+export function equippedCat(cat: number) {
+  const key = 'cat-' + cat;
+  return cat === 4 ? ['home/cat-printed', 'home/cat-blink-printed'] : [key, key + '-blink'];
 }

@@ -3,17 +3,10 @@ import { Color, EventTouch, Graphics, ImageAsset, Label, Layers, Node, resources
 const frames = new Map<string, SpriteFrame>();
 
 export async function loadArt(): Promise<void> {
-  const keys = ['garden-bg', 'paw'];
-  const uiArt = [
-    'badge', 'lives-other', 'portrait-0', 'portrait-1', 'portrait-2', 'portrait-3', 'portrait-5',
-    'board-cat', 'board-cat-blink', 'board-field', 'board-rim', 'find', 'gear', 'heart',
-    'hint', 'level-counter', 'lives', 'mouse-counter', 'mouse-peek', 'rules',
-    'tile-apricot', 'tile-apricot-wave', 'tile-blue', 'tile-check', 'tile-flower', 'tile-honey', 'tile-honey-dot', 'tile-leaf',
-    'tile-lilac', 'tile-lilac-lattice', 'tile-mint', 'tile-mint-seed', 'tile-rose', 'tile-stripe', 'timer',
-    'undo',
-  ];
-  keys.push(...uiArt.map(name => 'ui/' + name));
-  for (let i = 0; i < 6; i++) keys.push('cat-' + i, 'cat-' + i + '-blink');
+  const keys = ['garden-bg'];
+  for (let i = 0; i < 6; i++) {
+    keys.push('cat-' + i, 'cat-' + i + '-blink', 'album/cat-' + i, 'album/cat-' + i + '-blink');
+  }
   for (let i = 0; i < 5; i++) keys.push('mouse-' + i);
   await loadPictures(keys);
 }
