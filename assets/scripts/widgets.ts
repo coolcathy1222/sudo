@@ -5,13 +5,14 @@ const frames = new Map<string, SpriteFrame>();
 export async function loadArt(): Promise<void> {
   const keys = ['garden-bg'];
   for (let i = 0; i < 6; i++) {
-    keys.push('cat-' + i, 'cat-' + i + '-blink', 'album/cat-' + i, 'album/cat-' + i + '-blink');
+    keys.push('cat-' + i, 'cat-' + i + '-blink');
   }
   for (let i = 0; i < 5; i++) keys.push('mouse-' + i);
   await loadPictures(keys);
 }
 export async function loadPictures(keys: string[]) {
   await Promise.all(keys.map(key => new Promise<void>((resolve, reject) => {
+    if (frames.has(key)) { resolve(); return; }
     resources.load('art/' + key, ImageAsset, (error, image) => {
       if (error) { reject(error); return; }
       frames.set(key, SpriteFrame.createWithImage(image));

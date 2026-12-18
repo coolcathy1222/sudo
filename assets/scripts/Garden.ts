@@ -1,10 +1,11 @@
+import { AlbumSelection, createAlbum, loadAlbumArt } from './album';
 import { createHome, loadHomeArt } from './home';
 import { createBoard, loadBoardArt } from './board';
-import { _decorator, AudioClip, AudioSource, Component, EventTouch, game, Game, Node, profiler, ResolutionPolicy, resources, sys, tween, Vec2, Vec3, view } from 'cc';
+import { _decorator, AudioClip, AudioSource, Canvas, Component, EventTouch, game, Game, Node, profiler, ResolutionPolicy, resources, sys, tween, Vec2, Vec3, view } from 'cc';
 import { levels } from './core/levels';
 import { buy, buyCat, cats, checkedIn, checkIn, claimOnline, contestIndex, contestReward, equip, fresh, Mode, onlineReady, onlineReward, onlineWait, Outcome, prices, Progress, reveal, Round, start, strokeMark, Tool, undo, useTool } from './core/garden';
 import { getLocale, isLocale, locales, setLocale, t } from './core/i18n';
-import { button, clear, icon, label, loadArt, node, onTap, panel, picture, swapPicture } from './widgets';
+import { button, clear, icon, label, loadArt, node, onTap, panel, picture } from './widgets';
 
 type Screen = 'home' | 'board' | 'levels' | 'album' | 'shop' | 'daily' | 'records' | 'settings' | 'result' | 'skins' | 'online' | 'contest';
 const gold = '#F8D56A';
@@ -27,13 +28,14 @@ export class Garden extends Component {
   private finishing?: { round: Round; coins: number; remaining: number };
   private pending: { cell: number; at: number } | null = null;
   private stroke: { on: boolean; origin: number; moved: boolean; changed: boolean; last: number } | null = null;
-  private focusCat: number | null = null;
+  private albumSelection?: AlbumSelection;
+  private albumReady = false;
+  private albumLoading = false;
+  private animateAlbum?: (dt: number) => void;
   private fraction = 0;
   private animateHome?: (dt: number) => void;
   private priorPolicy?: ResolutionPolicy;
   private resized = false;
-  private albumCats: { portrait: Node; key: string; phase: number; closed: boolean }[] = [];
-  private albumTime = 0;
   private lastResult = { level: 0, win: false, coins: 0, seconds: 0, contest: false };
   private audio!: AudioSource;
   private clips = new Map<string, AudioClip>();
@@ -60,7 +62,8 @@ export class Garden extends Component {
     this.ready = true;
     this.draw();
   }
-  private onResize() { this.resized = this.screen === 'home' || this.screen === 'board'; }
+  private usesPortraitStage() { return this.screen === 'home' || this.screen === 'board' || this.screen === 'album'; }
+  private onResize() { this.resized = this.usesPortraitStage(); }
   onDestroy() {
     view.off('design-resolution-changed', this.onResize, this);
     this.restoreResolution();
@@ -105,16 +108,7 @@ export class Garden extends Component {
       }
       return;
     }
-    if (this.screen === 'album') {
-      this.albumTime = (this.albumTime + dt) % 4.4;
-      for (const cat of this.albumCats) {
-        const closed = (this.albumTime + cat.phase) % 4.4 >= 4.23;
-        if (cat.closed !== closed) {
-          swapPicture(cat.portrait, cat.key + (closed ? '-blink' : ''));
-          cat.closed = closed;
-        }
-      }
-    }
+    this.animateAlbum?.(dt);
     const r = this.p.session;
     if (!this.boardView || !r) return;
     if (this.pending && Date.now() - this.pending.at >= 280) this.commitTap();
@@ -131,8 +125,8 @@ export class Garden extends Component {
   private navigate(s: Screen) {
     if (this.finishing) return;
     this.flush();
-    if (s === 'shop' && this.screen !== 'shop') this.shopBack = this.screen === 'board' ? 'board' : 'home';
-    if (s !== 'album') this.focusCat = null;
+    if (s === 'shop' && this.screen !== 'shop') this.shopBack = this.screen === 'board' || this.screen === 'album' ? this.screen : 'home';
+    if (s !== 'album' && s !== 'shop') this.albumSelection = undefined;
     this.screen = s;
     this.save();
     this.draw();
@@ -147,7 +141,7 @@ export class Garden extends Component {
   private draw() {
     setLocale(this.p.settings.locale);
     this.animateHome = undefined;
-    if (this.screen === 'home' || this.screen === 'board') {
+    if (this.usesPortraitStage()) {
       if (!this.priorPolicy) {
         this.priorPolicy = view.getResolutionPolicy();
         const size = view.getDesignResolutionSize();
@@ -157,9 +151,8 @@ export class Garden extends Component {
     this.resized = false;
     clear(this.root);
     this.boardView = undefined;
-    this.albumCats = [];
-    this.albumTime = 0;
-    if (this.screen !== 'board' && this.screen !== 'home') picture(this.root, 'garden-bg', 0, 0, 480, 800, true);
+    this.animateAlbum = undefined;
+    if (!this.usesPortraitStage()) picture(this.root, 'garden-bg', 0, 0, 480, 800, true);
     switch (this.screen) {
       case 'home': return this.home();
       case 'board': return this.board();
@@ -204,7 +197,7 @@ export class Garden extends Component {
       settings: () => this.openSettings(),
       shop: () => this.navigate('shop'),
       play: () => this.play(index, false, active?.mode ?? 'campaign'),
-      album: () => { this.focusCat = null; this.navigate('album'); },
+      album: () => this.navigate('album'),
       records: () => this.navigate('records'),
       daily: () => this.navigate('daily'),
     });
@@ -212,7 +205,7 @@ export class Garden extends Component {
 
   private board() {
     if (!this.boardReady) {
-      const loading = label(this.root, t('loading'), 0, 0);
+      label(this.root, t('board.loading'), 0, 0);
       if (this.boardLoading) return;
       this.boardLoading = true;
       loadBoardArt().then(() => {
@@ -222,13 +215,14 @@ export class Garden extends Component {
       }, () => {
         this.boardLoading = false;
         if (!this.isValid || this.screen !== 'board') return;
-        if (loading.isValid) loading.string = t('loadFailed');
+        clear(this.root);
+        label(this.root, t('loadFailed'), 0, 0);
         button(this.root, t('back'), 0, -80, 160, 50, () => this.navigate('home'));
       });
       return;
     }
     const r = this.p.session!;
-    const board = createBoard(this.root, this.p, r, {
+    const board = createBoard(this.root, this.getComponent(Canvas)!.cameraComponent!, this.p, r, {
       settings: () => { if (!this.finishing) this.openSettings(); },
       shop: () => this.navigate('shop'),
       undo: () => {
@@ -392,41 +386,32 @@ export class Garden extends Component {
     if (this.page > 0) button(card, t('map.prev'), -100, -230, 140, 46, () => { this.page--; this.draw(); });
     if ((this.page + 1) * 16 < levels.length) button(card, t('map.next'), 100, -230, 140, 46, () => { this.page++; this.draw(); });
   }
-  private albumPortrait(card: Node, index: number, y: number, size: number, phase: number) {
-    const key = 'album/cat-' + index;
-    const portrait = picture(card, key, 0, y, size, size);
-    this.albumCats.push({ portrait, key, phase, closed: false });
-  }
   private album() {
-    if (this.focusCat != null) { this.catDetail(this.focusCat); return; }
-    this.header(t('album.title'));
-    label(this.root, t('album.team', { owned: this.p.unlocked.length, total: cats.length, coins: this.p.coins }), 0, 268, 18, 420);
-    cats.forEach((_, i) => {
-      const card = panel(this.root, (i % 3 - 1) * 150, 130 - Math.floor(i / 3) * 230, 142, 210);
-      this.albumPortrait(card, i, 42, 108, i * 0.62);
-      label(card, t('cat.' + i), 0, -28, 15, 128);
-      const owned = this.p.unlocked.includes(i);
-      const caption = this.p.cat === i ? t('skins.using') : owned ? t('album.owned') : t('shop.price', { n: prices[i] });
-      label(card, caption, 0, -72, 14, 128);
-      onTap(card, () => { this.focusCat = i; this.draw(); });
+    if (!this.albumReady) {
+      label(this.root, t('album.loading'), 0, 0);
+      button(this.root, t('back'), 0, -80, 160, 50, () => this.navigate('home'));
+      if (this.albumLoading) return;
+      this.albumLoading = true;
+      loadAlbumArt().then(() => {
+        this.albumLoading = false;
+        this.albumReady = true;
+        if (this.isValid && this.screen === 'album') this.draw();
+      }, () => {
+        this.albumLoading = false;
+        if (!this.isValid || this.screen !== 'album') return;
+        clear(this.root);
+        label(this.root, t('loadFailed'), 0, 0);
+        button(this.root, t('back'), 0, -80, 160, 50, () => this.navigate('home'));
+      });
+      return;
+    }
+    this.albumSelection ??= { index: this.p.cat, confirming: false };
+    this.animateAlbum = createAlbum(this.root, this.p, this.albumSelection, {
+      back: () => this.navigate('home'),
+      shop: () => this.navigate('shop'),
+      save: () => this.save(),
+      insufficient: () => this.notice(t('notice.coins')),
     });
-  }
-  private catDetail(i: number) {
-    button(this.root, t('back'), -186, 352, 84, 44, () => { this.focusCat = null; this.draw(); });
-    label(panel(this.root, 8, 352, 196, 48), t('cat.' + i), 0, 0, 22, 180);
-    const card = panel(this.root, 0, -16, 420, 560);
-    this.albumPortrait(card, i, 150, 200, 2);
-    label(card, t('album.bio.' + i), 0, -10, 18, 360, '#6B4226', true);
-    const owned = this.p.unlocked.includes(i);
-    if (!owned) button(card, t('album.buy', { n: prices[i] }), 0, -150, 260, 52, () => {
-      if (!buyCat(this.p, i)) this.notice(t('notice.coins'));
-      else { this.save(); this.draw(); }
-    }, gold, 20);
-    else if (this.p.cat !== i) button(card, t('album.use'), 0, -150, 220, 52, () => {
-      if (equip(this.p, i)) { this.save(); this.draw(); }
-    }, gold, 20);
-    else label(card, t('skins.using'), 0, -150, 22, 240);
-    label(card, t('shop.price', { n: this.p.coins }), 0, -210, 16, 240);
   }
   private skins() {
     this.header(t('skins.title'));

@@ -1,4 +1,4 @@
-import { Color, EventTouch, JsonAsset, Label, Mask, Node, resources, Sprite, UIOpacity, UITransform, Vec3 } from 'cc';
+import { Camera, Color, EventTouch, JsonAsset, Label, Mask, Node, resources, Sprite, UIOpacity, UITransform, Vec3 } from 'cc';
 import { equippedCat, flowerMotion, portraitStage, Sway } from './artwork';
 import { Progress, Round } from './core/garden';
 import { getLocale, t } from './core/i18n';
@@ -41,7 +41,7 @@ export async function loadBoardArt() {
   art = data;
 }
 
-export function createBoard(parent: Node, p: Progress, round: Round, actions: Record<Action, () => void>) {
+export function createBoard(parent: Node, camera: Camera, p: Progress, round: Round, actions: Record<Action, () => void>) {
   const level = levels[round.i], n = level.size;
   const { board, page, w, h, uiLeft, uiWidth, uiTop, uiHeight } =
     portraitStage(parent, 'Board', art, layout => layout.background);
@@ -107,9 +107,12 @@ export function createBoard(parent: Node, p: Progress, round: Round, actions: Re
     tile.getComponent(UITransform)!.setContentSize(side, side);
     return cell;
   });
+  const frameTransform = frame.getComponent(UITransform)!;
   function cellAt(event: EventTouch) {
-    const point = event.getUILocation();
-    const local = frame.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(point.x, point.y, 0));
+    // The canvas camera can be offset in world space on a fixed-height tablet.
+    const point = event.getLocation();
+    const world = camera.screenToWorld(new Vec3(point.x, point.y, 0));
+    const local = frameTransform.convertToNodeSpaceAR(world);
     const col = Math.floor((local.x + span / 2) / pitch);
     const row = Math.floor((span / 2 - local.y) / pitch);
     return col < 0 || row < 0 || col >= n || row >= n ? -1 : row * n + col;
